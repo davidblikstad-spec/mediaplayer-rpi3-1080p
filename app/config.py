@@ -34,7 +34,6 @@ def _defaults():
             "audio_out": "auto",           # ALSA device: "auto", HDMI or analog
             "screenshot_interval": 5,      # seconds between HDMI snapshots
             "stream_av_delay_ms": 0,       # manual extra delay for stream audio (ms)
-            "rotation": 0,                 # screen rotation: 0, 90, 180, 270
         },
         "playlists": [],
         "schedules": [],

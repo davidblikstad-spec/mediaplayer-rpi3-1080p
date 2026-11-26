@@ -55,7 +55,7 @@ STREAM_AV_DELAY_MS = 0
 # screen is cut off with videocrop, which kmssink takes as crop metadata
 # (no copy), the stretch is a pixel-aspect-ratio change, and the DRM plane
 # scales the rest (kmssink's render rectangle).
-DEFAULT_GEOMETRY = {"w": 100.0, "h": 100.0, "cx": 50.0, "cy": 50.0}
+DEFAULT_GEOMETRY = {"w": 100.0, "h": 100.0, "cx": 50.0, "cy": 50.0, "rot": 0}
 GEOM_MIN, GEOM_MAX = 5.0, 400.0
 GEOM_OVERLAP = 2.0       # % of the picture that must stay on screen
 NATIVE_VIDEO_FLAG = 0x40  # playbin: no software convert around our filter
@@ -88,7 +88,8 @@ def clean_geometry(g):
     h = max(GEOM_MIN, min(GEOM_MAX, num("h")))
     cx = max(-w / 2 + GEOM_OVERLAP, min(100 + w / 2 - GEOM_OVERLAP, num("cx")))
     cy = max(-h / 2 + GEOM_OVERLAP, min(100 + h / 2 - GEOM_OVERLAP, num("cy")))
-    return {"w": round(w, 2), "h": round(h, 2), "cx": round(cx, 2), "cy": round(cy, 2)}
+    return {"w": round(w, 2), "h": round(h, 2), "cx": round(cx, 2), "cy": round(cy, 2),
+            "rot": clean_rotation(g.get("rot"))}
 
 
 def geometry_layout(g, sw, sh, W, H, spar=1.0):
@@ -113,17 +114,18 @@ def geometry_layout(g, sw, sh, W, H, spar=1.0):
            max(2, int(round(vx1 - vx0))), max(2, int(round(vy1 - vy0))))
     # stretch: make the cropped picture's shape equal the visible rectangle's
     par = Fraction((vis[2] * ch) / float(vis[3] * cw)).limit_denominator(5000)
-    if g == DEFAULT_GEOMETRY:
+    if all(g[k] == DEFAULT_GEOMETRY[k] for k in ("w", "h", "cx", "cy")):
         par = None
     return (l, r, t, b), par, vis
 
 
-# ---- screen rotation -------------------------------------------------------
-# For a screen mounted upside down (180) or on its side (90 = turned so the
-# picture must be rotated clockwise, 270 = counter-clockwise). 180 is free: the
-# DRM plane flips the picture in hardware (kmssink plane property). 90/270 need
-# a software videoflip — negligible for still images (rotated once, before
-# imagefreeze) but ~30 fps max for 1080p video on the Pi 3, so video stutters.
+# ---- picture rotation -----------------------------------------------------
+# Part of the geometry ("rot", degrees clockwise), so it can be set for the
+# whole screen or per item: the picture is turned first, then zoomed/placed on
+# the screen like any other. 180 is free: the DRM plane flips the picture in
+# hardware (kmssink plane property). 90/270 need a software videoflip —
+# negligible for still images (turned once, before imagefreeze) but ~30 fps max
+# for 1080p video on the Pi 3, so video may stutter.
 ROTATIONS = (0, 90, 180, 270)
 _DRM_ROTATE = {0: 1, 90: 1, 180: 4, 270: 1}          # DRM_MODE_ROTATE_0 / _180
 _FLIP_METHOD = {90: "clockwise", 270: "counterclockwise"}
@@ -131,35 +133,21 @@ _FLIP_METHOD = {90: "clockwise", 270: "counterclockwise"}
 
 def clean_rotation(r):
     try:
-        r = int(r) % 360
+        r = int(round(float(r))) % 360
     except (TypeError, ValueError):
         return 0
     return r if r in ROTATIONS else 0
 
 
 def rotated_layout(g, sw, sh, W, H, spar, rot):
-    """geometry_layout for a rotated screen. The geometry is what the viewer
-    sees on the (physically rotated) screen. sw x sh / spar describe the frame
-    as it reaches the geometry filter (after videoflip for 90/270); W x H is the
-    HDMI mode. Returns crop in that frame's pixels, pixel-aspect-ratio for it,
-    and the render rectangle in HDMI pixels."""
-    if rot in (90, 270):
-        # undo the flip: viewer space = upright source on a portrait screen
-        (l, r, t, b), par, (x, y, w, h) = geometry_layout(
-            g, sh, sw, H, W, 1.0 / spar)
-        if par is not None:
-            par = 1 / par
-        if rot == 90:      # source (x, y) -> frame (sh-1-y, x)
-            crop = (b, t, l, r)
-            vis = (W - y - h, x, h, w)
-        else:              # source (x, y) -> frame (y, sw-1-x)
-            crop = (t, b, r, l)
-            vis = (y, H - x - w, h, w)
-        return crop, par, vis
-    crop, par, (x, y, w, h) = geometry_layout(g, sw, sh, W, H, spar)
-    if rot == 180:         # the plane flips the picture; mirror where it goes
-        return crop, par, (W - x - w, H - y - h, w, h)
-    return crop, par, (x, y, w, h)
+    """geometry_layout for a turned picture. sw x sh is the frame as it reaches
+    the geometry filter: for 90/270 already turned by videoflip, so nothing
+    changes. For 180 the plane turns the frame after the crop, so the part cut
+    off at the screen's left is the frame's right: swap the crop sides."""
+    (l, r, t, b), par, vis = geometry_layout(g, sw, sh, W, H, spar)
+    if rot == 180:
+        l, r, t, b = r, l, b, t
+    return (l, r, t, b), par, vis
 
 
 class GstPlayer:
@@ -193,7 +181,8 @@ class GstPlayer:
         self._vfilter = None                 # geometry filter on the playbin, once needed
         self._ifilter = None                 # geometry filter of the live image pipeline
         self._disp = (1920, 1080)            # last real display size seen
-        self._rot = 0                        # screen rotation, see ROTATIONS
+        self._pb_rot = 0                     # rotation the playbin was built with
+        self._img_rot = 0                    # rotation of the live image pipeline
 
     # ---- lifecycle --------------------------------------------------------
     def start(self):
@@ -204,7 +193,6 @@ class GstPlayer:
             self.set_audio_device(cfg.get("audio_out"))
             self.set_av_delay(cfg.get("stream_av_delay_ms"))
             self._geom = clean_geometry(cfg.get("geometry"))
-            self._rot = clean_rotation(cfg.get("rotation"))
         except Exception:
             pass
         self._build_playbin()
@@ -239,6 +227,7 @@ class GstPlayer:
         if asink is not None:
             pb.set_property("audio-sink", asink)
         self.playbin = pb
+        self._pb_rot = self._rot
         self._vfilter = None
 
     def _kmssink(self, name=None):
@@ -261,14 +250,9 @@ class GstPlayer:
         m = _FLIP_METHOD.get(self._rot)
         return ("videoconvert ! videoflip method=%s ! " % m) if m else ""
 
-    def get_rotation(self):
-        return self._rot
-
-    def set_rotation(self, r):
-        """Takes effect on the next restart() (new sinks, new filters)."""
-        with self._lock:
-            self._rot = clean_rotation(r)
-            return self._rot
+    @property
+    def _rot(self):
+        return self._geom.get("rot", 0)
 
     def _needs_vfilter(self):
         return self._geom != DEFAULT_GEOMETRY or self._rot in _FLIP_METHOD
@@ -408,6 +392,18 @@ class GstPlayer:
             self._adelay.set_property(
                 "min-threshold-time", self._av_delay_ms * Gst.MSECOND if is_url else 0)
         self._vid_loaded = None
+        if self._pb_rot != self._rot:
+            # the plane rotation is set when kmssink starts and videoflip sits
+            # in the filter: a different rotation needs a fresh playbin
+            pb.set_state(Gst.State.NULL)
+            self._build_playbin()
+            pb = self.playbin
+            if pb is None:
+                return
+            if is_url:
+                flags = pb.get_property("flags")
+                flags = (flags | self._TEXT_FLAG) if subtitles else (flags & ~self._TEXT_FLAG)
+                pb.set_property("flags", flags)
         pb.set_state(Gst.State.READY)            # flush any previous stream
         # The geometry filter goes in only once the picture has been moved or
         # reshaped (or the screen is on its side), so the untouched setup keeps
@@ -444,7 +440,8 @@ class GstPlayer:
         frame on screen) alive until the first frame of the next pass arrives.
         Returns False if there is nothing to reuse, so load() does a full load."""
         pb = self.playbin
-        if pb is None or self._vid_loaded != (src, start, end):
+        if (pb is None or self._vid_loaded != (src, start, end)
+                or self._pb_rot != self._rot):
             return False
         flags = Gst.SeekFlags.FLUSH | Gst.SeekFlags.ACCURATE
         stop_type = Gst.SeekType.SET if end is not None else Gst.SeekType.NONE
@@ -480,7 +477,8 @@ class GstPlayer:
         # it churns the kmssink/DRM plane, orphaning pipelines (leaking threads/
         # fds/memory to an eventual OOM) and can wedge HDMI. Just re-arm the
         # advance timer so multi-item playlists still rotate.
-        if self.imgpipe is not None and self._img_shown_path == path:
+        if (self.imgpipe is not None and self._img_shown_path == path
+                and self._img_rot == self._rot):
             if self._ifilter is not None:
                 self._apply_geom(self._ifilter, only_if_changed=True)
             self._arm_image_timer(dur)
@@ -519,6 +517,7 @@ class GstPlayer:
                     lambda _dbin, pad: pad.link(head.get_static_pad("sink")))
         self.imgpipe = pipe
         self._img_shown_path = path
+        self._img_rot = self._rot
         self._active_bus = pipe.get_bus()
         pipe.set_state(Gst.State.PLAYING)
         self._geom_when_running(pipe, filt)
@@ -583,9 +582,11 @@ class GstPlayer:
             for f in (self._ifilter, self._vfilter):
                 if f is not None:
                     self._apply_geom(f)
-            needs_reload = (self._cur_kind not in (None, "image", "blank", "splash")
-                            and self._vfilter is None
-                            and self._needs_vfilter())
+            kind = self._cur_kind
+            video = kind not in (None, "image", "blank", "splash")
+            needs_reload = ((video and ((self._vfilter is None and self._needs_vfilter())
+                                        or self._pb_rot != self._rot))
+                            or (kind == "image" and self._img_rot != self._rot))
             if needs_reload:
                 self._vid_loaded = None      # force a full load, not a loop-seek
             return dict(self._geom), needs_reload
@@ -594,7 +595,7 @@ class GstPlayer:
         """Apply the geometry once `pipe` has started showing. Never from inside
         the streaming thread or before the sink is up: that is the path that
         left the screen black when the player started with a saved geometry."""
-        if self._geom == DEFAULT_GEOMETRY and self._rot == 0:
+        if self._geom == DEFAULT_GEOMETRY:
             return
         def run():
             ret = pipe.get_state(5 * Gst.SECOND)[0]
@@ -626,7 +627,8 @@ class GstPlayer:
             head = vf
         binn.add_pad(Gst.GhostPad.new("sink", head.get_static_pad("sink")))
         binn.add_pad(Gst.GhostPad.new("src", par.get_static_pad("src")))
-        f = {"bin": binn, "crop": crop, "par": par, "sink": sink, "src": None}
+        f = {"bin": binn, "crop": crop, "par": par, "sink": sink, "src": None,
+             "rot": self._rot}             # rotation the filter's pipeline has
 
         def on_event(pad, info):
             ev = info.get_event()
@@ -659,16 +661,16 @@ class GstPlayer:
         from the caps probe, where the new caps are about to flow anyway."""
         if f["src"] is None:
             return
-        key = (tuple(sorted(self._geom.items())), f["src"], self._rot)
+        key = (tuple(sorted(self._geom.items())), f["src"])
         if only_if_changed and f.get("applied") == key:
             return
         f["applied"] = key
         W, H = self._display_size(f["sink"])
         sw, sh, spar = f["src"]
         (l, r, t, b), par, vis = rotated_layout(self._geom, sw, sh, W, H, spar,
-                                                self._rot)
-        glog("apply %s rot %d src %dx%d disp %dx%d crop %s par %s rect %s" % (
-            self._geom, self._rot, sw, sh, W, H, (l, r, t, b), par, vis))
+                                                f["rot"])
+        glog("apply %s built-rot %d src %dx%d disp %dx%d crop %s par %s rect %s" % (
+            self._geom, f["rot"], sw, sh, W, H, (l, r, t, b), par, vis))
         caps = "video/x-raw"
         if par is not None:
             caps += ",pixel-aspect-ratio=(fraction)%d/%d" % (par.numerator, par.denominator)
@@ -820,10 +822,9 @@ class GstPlayer:
             data = bytes(mi.data)
         finally:
             buf.unmap(mi)
-        unflip = {90: "counterclockwise", 270: "clockwise"}.get(self._rot)
-        uw, uh = (h, w) if unflip else (w, h)   # upright size
+        unflip = "rotate-180" if self._pb_rot == 180 else None   # as on screen
         tw = 640
-        th = max(2, int(round(tw * uh / uw)) & ~1)
+        th = max(2, int(round(tw * h / w)) & ~1)
         desc = ("appsrc name=src format=time "
                 "caps=video/x-raw,format=%s,width=%d,height=%d,framerate=25/1 "
                 "! videoconvert %s! videoscale ! video/x-raw,width=%d,height=%d "
@@ -876,8 +877,10 @@ class GstPlayer:
         if kind not in ("image", "stream") and not is_url:
             cmd += ["-ss", "%.3f" % max(0.0, pos)]
         tmp = path + ".tmp.jpg"
+        turn = {90: "transpose=1,", 180: "hflip,vflip,", 270: "transpose=2,"}.get(
+            self._rot, "")                    # source file -> as on screen
         cmd += ["-i", src, "-frames:v", "1", "-q:v", "3",
-                "-vf", "scale=640:-2", tmp]
+                "-vf", turn + "scale=640:-2", tmp]
         try:
             subprocess.run(cmd, capture_output=True, timeout=15)
             if os.path.exists(tmp):

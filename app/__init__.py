@@ -391,15 +391,10 @@ def create_app():
     @login_required
     def api_settings():
         body = request.get_json(force=True)
-        rot_changed = False
-        if "rotation" in body:
-            body["rotation"] = gstmod.clean_rotation(body["rotation"])
-            rot_changed = body["rotation"] != gstmod.player.get_rotation()
 
         def m(c):
             for k in ("cec_device", "cec_phys_addr", "default_item",
-                      "audio_out", "screenshot_interval", "stream_av_delay_ms",
-                      "rotation"):
+                      "audio_out", "screenshot_interval", "stream_av_delay_ms"):
                 if k in body:
                     c["settings"][k] = body[k]
         config.update(m)
@@ -407,12 +402,8 @@ def create_app():
             gstmod.player.set_av_delay(body["stream_av_delay_ms"])
         # changing the audio output device means rebuilding the pipeline with a
         # new sink, then resuming whatever was playing
-        # a new rotation needs new sinks/filters too (same rebuild)
-        if rot_changed:
-            gstmod.player.set_rotation(body["rotation"])
-        if "audio_out" in body or rot_changed:
-            if "audio_out" in body:
-                gstmod.player.set_audio_device(body["audio_out"] or "auto")
+        if "audio_out" in body:
+            gstmod.player.set_audio_device(body["audio_out"] or "auto")
             gstmod.player.restart()
             gstmod.engine.reapply()
         return jsonify(_public_config(config.load()))

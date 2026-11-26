@@ -134,7 +134,7 @@ function itemRow(it, i) {
   tr.appendChild(td0);
   const label = isStream ? (it.name || it.channel || "live") : it.file;
   tr.appendChild(cell(`<span title="${esc(label)}">${esc(label)}</span>` +
-    (it.geometry ? ` <button class="small geomx" title="Has its own picture position/shape (${it.geometry.w}×${it.geometry.h} %). Click to remove; Save to keep.">◱ ✕</button>` : "")));
+    (it.geometry ? ` <button class="small geomx" title="Has its own picture position/shape (${it.geometry.w}×${it.geometry.h} %${it.geometry.rot ? ", turned " + it.geometry.rot + "°" : ""}). Click to remove; Save to keep.">◱ ✕</button>` : "")));
   tr.appendChild(cell(isStream ? "live" : it.type));
   // in
   tr.appendChild(cell((isImg || isStream) ? "–" : `<input class="in" type="number" min="0" step="0.1" value="${it.in ?? 0}">`));
@@ -519,8 +519,6 @@ function renderSettings() {
   $("#set-snap").value = s.screenshot_interval || 5;
   $("#set-avdelay").value = s.stream_av_delay_ms ?? 0;
   $("#set-ao").value = (s.audio_out || "auto").replace(/^alsa\//, "");
-  $("#set-rot").value = String(s.rotation || 0);
-  document.body.classList.toggle("portrait", [90, 270].includes(Number(s.rotation)));
   $("#pw-user").value = (cfg.auth && cfg.auth.username) || "";
   if (s.default_item) $("#set-default-dur").value = s.default_item.duration || 10;
 }
@@ -547,10 +545,8 @@ $("#set-save").onclick = async () => {
     screenshot_interval: parseInt($("#set-snap").value) || 5,
     stream_av_delay_ms: parseInt($("#set-avdelay").value) || 0,
     audio_out: $("#set-ao").value,
-    rotation: Number($("#set-rot").value) || 0,
     default_item: def,
   });
-  renderSettings();
   toast("Settings saved");
 };
 $("#cec-detect").onclick = async () => {
@@ -615,13 +611,16 @@ setInterval(snapshotTick, 4000);
 snapshotTick();
 
 /* ---------- picture position & shape (odd-shaped screens, wrong-shaped logos) ---------- */
-const GEOM_DEFAULT = { w: 100, h: 100, cx: 50, cy: 50 };
+const GEOM_DEFAULT = { w: 100, h: 100, cx: 50, cy: 50, rot: 0 };
 let geom = { ...GEOM_DEFAULT };
 function renderGeom() {
   $("#geom-w").value = geom.w;
   $("#geom-h").value = geom.h;
   $("#geom-cx").value = geom.cx;
   $("#geom-cy").value = geom.cy;
+  const rot = geom.rot || 0;
+  $("#geom-rot").textContent = rot + "°";
+  $("#geom-rot-note").style.display = (rot === 90 || rot === 270) ? "" : "none";
   const d = $("#geom-preview div");
   d.style.width = geom.w + "%";
   d.style.height = geom.h + "%";
@@ -679,6 +678,8 @@ $$("[data-size]").forEach(b => b.onclick = () => {
   const h = dh ? (dh > 0 ? geom.h * f : geom.h / f) : geom.h;
   sendGeom({ ...geom, w: r2(w), h: r2(h) });
 });
+$$("[data-rot]").forEach(b => b.onclick = () =>
+  sendGeom({ ...geom, rot: (((geom.rot || 0) + Number(b.dataset.rot)) % 360 + 360) % 360 }));
 $("#geom-reset").onclick = () => sendGeom({ ...GEOM_DEFAULT });
 $$("input[name=geom-target]").forEach(r => r.onchange = () => {
   try { localStorage.setItem("geomTarget", geomTarget()); } catch (e) {}
@@ -689,5 +690,5 @@ try {
 } catch (e) {}
 ["#geom-w", "#geom-h", "#geom-cx", "#geom-cy"].forEach(id => $(id).onchange = () =>
   sendGeom({ w: Number($("#geom-w").value), h: Number($("#geom-h").value),
-             cx: Number($("#geom-cx").value), cy: Number($("#geom-cy").value) }));
+             cx: Number($("#geom-cx").value), cy: Number($("#geom-cy").value), rot: geom.rot || 0 }));
 api("GET", "/api/geometry").then(showGeomView);

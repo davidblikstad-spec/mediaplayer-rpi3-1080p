@@ -60,6 +60,10 @@
                 <button data-size="-1,0">↔ narrower</button><button data-size="1,0">↔ wider</button></div>
               <div class="geom-row"><span>Height</span>
                 <button data-size="0,-1">↕ lower</button><button data-size="0,1">↕ taller</button></div>
+              <div class="geom-row"><span>Rotate</span>
+                <button data-rot="-90" title="Turn 90° counter-clockwise">↺ 90°</button><button data-rot="90" title="Turn 90° clockwise">↻ 90°</button><button data-rot="180" title="Turn upside down">180°</button>
+                <b id="geom-rot" class="geom-rotval">0°</b></div>
+              <div id="geom-rot-note" class="muted small-note">90°/270° is done in software: fine for images, video may stutter on this box.</div>
               <label class="inline">Step
                 <select id="geom-step"><option value="0.5">0.5 %</option><option value="1" selected>1 %</option><option value="5">5 %</option><option value="10">10 %</option></select>
               </label>
@@ -166,17 +170,6 @@
             </select>
           </label>
           <span class="muted">Applied on Save (briefly reloads the current item).</span>
-        </div>
-        <div class="row">
-          <label>Screen rotation
-            <select id="set-rot">
-              <option value="0">0° (normal)</option>
-              <option value="90">90° clockwise (portrait)</option>
-              <option value="180">180° (upside down)</option>
-              <option value="270">270° / 90° counter-clockwise (portrait)</option>
-            </select>
-          </label>
-          <span class="muted" id="set-rot-note">How the screen is mounted. 180° is done in hardware. 90°/270° rotates in software: fine for images, but video may stutter on this box.</span>
         </div>
         <div class="row">
           <label>HDMI snapshot interval (s)<input id="set-snap" type="number" min="1" value="5"></label>
