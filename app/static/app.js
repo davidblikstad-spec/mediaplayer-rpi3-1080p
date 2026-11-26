@@ -519,6 +519,8 @@ function renderSettings() {
   $("#set-snap").value = s.screenshot_interval || 5;
   $("#set-avdelay").value = s.stream_av_delay_ms ?? 0;
   $("#set-ao").value = (s.audio_out || "auto").replace(/^alsa\//, "");
+  $("#set-rot").value = String(s.rotation || 0);
+  document.body.classList.toggle("portrait", [90, 270].includes(Number(s.rotation)));
   $("#pw-user").value = (cfg.auth && cfg.auth.username) || "";
   if (s.default_item) $("#set-default-dur").value = s.default_item.duration || 10;
 }
@@ -545,8 +547,10 @@ $("#set-save").onclick = async () => {
     screenshot_interval: parseInt($("#set-snap").value) || 5,
     stream_av_delay_ms: parseInt($("#set-avdelay").value) || 0,
     audio_out: $("#set-ao").value,
+    rotation: Number($("#set-rot").value) || 0,
     default_item: def,
   });
+  renderSettings();
   toast("Settings saved");
 };
 $("#cec-detect").onclick = async () => {
