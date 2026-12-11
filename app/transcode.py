@@ -22,14 +22,17 @@ PLAYABLE_VCODECS = {"h264"}
 MAX_IMAGE_W = 1920
 
 
-def needs_image_downscale(width):
-    """True if an image is wider than MAX_IMAGE_W. Images at or below that width
-    are left untouched (we only ever downscale, never upscale)."""
-    return bool(width and width > MAX_IMAGE_W)
+def needs_image_downscale(width, height=None):
+    """True if either side of an image exceeds MAX_IMAGE_W. Portrait images
+    count too: a 1440x2560 picture turned 90 degrees becomes 2560 wide, which
+    the Pi 3 display plane can't show (kmssink fails -> black screen). Images
+    within 1920x1920 are left untouched (we only ever downscale)."""
+    return bool((width and width > MAX_IMAGE_W)
+                or (height and height > MAX_IMAGE_W))
 
 
 def downscale_image(rel, log=print):
-    """Scale an oversized image down to MAX_IMAGE_W wide, preserving aspect
+    """Scale an oversized image so its longest side is MAX_IMAGE_W, keeping aspect
     ratio, in place. Returns True if the file was rewritten.
 
     The video sibling (`start`/`_run`) is a backgrounded, progress-tracked
@@ -45,7 +48,9 @@ def downscale_image(rel, log=print):
         return False
     root, ext = os.path.splitext(src)
     tmp_abs = "%s.resizing.part%s" % (root, ext)   # keep ext so ffmpeg picks the format
-    vf = "scale='min(%d,iw)':-1" % MAX_IMAGE_W     # cap width, height auto (keep ratio)
+    # fit inside MAX x MAX (longest side capped), keep ratio, never upscale
+    vf = ("scale=w='min(%d,iw)':h='min(%d,ih)':force_original_aspect_ratio=decrease"
+          % (MAX_IMAGE_W, MAX_IMAGE_W))
     cmd = ["ffmpeg", "-hide_banner", "-nostdin", "-y", "-i", src, "-vf", vf, tmp_abs]
     log("image downscale start: %s" % rel)
     try:

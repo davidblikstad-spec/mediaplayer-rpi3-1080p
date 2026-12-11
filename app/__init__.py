@@ -208,7 +208,8 @@ def create_app():
                                               info.get("codec")))
             it["needs_downscale"] = (
                 it["type"] == "image"
-                and transcode.needs_image_downscale(info.get("width")))
+                and transcode.needs_image_downscale(info.get("width"),
+                                                     info.get("height")))
         return jsonify(items)
 
     @app.route("/api/upload", methods=["POST"])
@@ -233,11 +234,11 @@ def create_app():
                 resp["transcode"] = {"needed": True, "from": frm}
         elif media.media_type(name) == "image":
             info = media.probe(name)
-            if transcode.needs_image_downscale(info.get("width")):
+            if transcode.needs_image_downscale(info.get("width"), info.get("height")):
                 frm = "%dx%d" % (info.get("width") or 0, info.get("height") or 0)
                 if transcode.downscale_image(name, log=log):
                     resp["downscaled"] = {"done": True, "from": frm,
-                                          "to": "%dpx wide" % transcode.MAX_IMAGE_W}
+                                          "to": "max %dpx" % transcode.MAX_IMAGE_W}
         return jsonify(resp)
 
     @app.route("/api/transcode")
